@@ -1,0 +1,118 @@
+version: '3.8'
+services:
+  mysql-usuario:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: usuariodb
+      MYSQL_USER: recetaya_usuario
+      MYSQL_PASSWORD: ${DB_USUARIO_PASSWORD:?Configurar DB_USUARIO_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Configurar DB_ROOT_PASSWORD}
+    volumes:
+    - mysql-usuario-data:/var/lib/mysql
+    command:
+    - --innodb-buffer-pool-size=128M
+    - --max-connections=40
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - mysql -h 127.0.0.1 -u"$$MYSQL_USER" -p"$$MYSQL_PASSWORD" "$$MYSQL_DATABASE"
+        -e 'SELECT 1'
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    networks:
+    - db-usuario
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+        - node.labels.recetaya_db == true
+      restart_policy:
+        condition: any
+  msvc-usuario:
+    image: ${REGISTRY}/msvc-usuario:${TAG}
+    environment:
+      SPRING_PROFILES_ACTIVE: mysql
+      DB_URL: jdbc:mysql://mysql-usuario:3306/usuariodb
+      DB_USER: recetaya_usuario
+      DB_PASSWORD: ${DB_USUARIO_PASSWORD:?Configurar DB_USUARIO_PASSWORD}
+      H2_CONSOLE_ENABLED: 'false'
+      JAVA_TOOL_OPTIONS: -Xms64m -Xmx384m
+    ports:
+    - "8081:8081"
+    networks:
+    - backend
+    - db-usuario
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
+  mysql-receta:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: recetadb
+      MYSQL_USER: recetaya_receta
+      MYSQL_PASSWORD: ${DB_RECETA_PASSWORD:?Configurar DB_RECETA_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Configurar DB_ROOT_PASSWORD}
+    volumes:
+    - mysql-receta-data:/var/lib/mysql
+    command:
+    - --innodb-buffer-pool-size=128M
+    - --max-connections=40
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - mysql -h 127.0.0.1 -u"$$MYSQL_USER" -p"$$MYSQL_PASSWORD" "$$MYSQL_DATABASE"
+        -e 'SELECT 1'
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    networks:
+    - db-receta
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+        - node.labels.recetaya_db == true
+      restart_policy:
+        condition: any
+  msvc-receta:
+    image: ${REGISTRY}/msvc-receta:${TAG}
+    environment:
+      SPRING_PROFILES_ACTIVE: mysql
+      DB_URL: jdbc:mysql://mysql-receta:3306/recetadb
+      DB_USER: recetaya_receta
+      DB_PASSWORD: ${DB_RECETA_PASSWORD:?Configurar DB_RECETA_PASSWORD}
+      H2_CONSOLE_ENABLED: 'false'
+      JAVA_TOOL_OPTIONS: -Xms64m -Xmx384m
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      SERVICIOS_USUARIO_URL: http://msvc-usuario:8081
+      QUEUE_URL: ${QUEUE_URL:-}
+    ports:
+    - "8082:8082"
+    networks:
+    - backend
+    - db-receta
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
+networks:
+  backend: {}
+  db-usuario: {}
+  db-receta: {}
+volumes:
+  mysql-usuario-data: {}
+  mysql-receta-data: {}

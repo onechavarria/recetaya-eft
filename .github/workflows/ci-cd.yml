@@ -1,0 +1,135 @@
+name: RecetaYa EFT - CI/CD
+
+on:
+  push:
+    branches: [main, develop, 'feature/**']
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [usuario, receta]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: msvc-${{ matrix.service }}/pom.xml
+      - name: Compilar, probar y empaquetar
+        run: mvn -B -f msvc-${{ matrix.service }}/pom.xml clean verify
+      - uses: actions/upload-artifact@v4
+        with:
+          name: msvc-${{ matrix.service }}-jar
+          path: msvc-${{ matrix.service }}/target/*.jar
+          if-no-files-found: error
+      - name: Construir imagen
+        run: docker build -t recetaya-test msvc-${{ matrix.service }}
+      - name: Publicar imagen en GHCR
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/msvc-${{ matrix.service }}:$GITHUB_SHA"
+          docker tag recetaya-test "$image"
+          docker push "$image"
+
+  lambda-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: recetaya-lambda/pom.xml
+      - run: mvn -B -f recetaya-lambda/pom.xml clean verify
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recetaya-lambda
+          path: recetaya-lambda/target/recetaya-lambda.jar
+          if-no-files-found: error
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.DEPLOY_AWS == 'true'
+    needs: [build-test, lambda-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: recetaya-eft-cloud
+      cancel-in-progress: false
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_DEFAULT_REGION: ${{ vars.AWS_REGION }}
+      AWS_PAGER: ''
+      S3_BUCKET: ${{ vars.S3_BUCKET }}
+      LAMBDA_ROLE_ARN: ${{ vars.LAMBDA_ROLE_ARN }}
+      SSH_HOST: ${{ vars.SSH_HOST }}
+      SSH_USER: ${{ vars.SSH_USER }}
+      EC2_SG_ID: ${{ vars.EC2_SG_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: recetaya-lambda
+          path: lambda-artifact
+      - name: Configurar S3, SQS y Lambda
+        run: bash scripts/configurar-serverless.sh lambda-artifact/recetaya-lambda.jar
+      - name: Autorizar SSH temporal del runner
+        run: |
+          set -euo pipefail
+          : "${SSH_HOST:?}" "${SSH_USER:?}" "${EC2_SG_ID:?}"
+          ip=$(curl -4fsS https://checkip.amazonaws.com | tr -d '[:space:]')
+          rule=$(aws ec2 authorize-security-group-ingress --group-id "$EC2_SG_ID" --protocol tcp --port 22 --cidr "$ip/32" --query 'SecurityGroupRules[0].SecurityGroupRuleId' --output text)
+          echo "TEMP_SSH_RULE=$rule" >> "$GITHUB_ENV"
+      - name: Desplegar y verificar Docker Swarm
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DB_ROOT_PASSWORD: ${{ secrets.DB_ROOT_PASSWORD }}
+          DB_USUARIO_PASSWORD: ${{ secrets.DB_USUARIO_PASSWORD }}
+          DB_RECETA_PASSWORD: ${{ secrets.DB_RECETA_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_rsa
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/id_rsa ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<'SSHCONF'
+          Host *
+            BatchMode yes
+            StrictHostKeyChecking yes
+            ConnectTimeout 15
+            ServerAliveInterval 15
+            ServerAliveCountMax 3
+          SSHCONF
+          host="$SSH_USER@$SSH_HOST"
+          ssh "$host" 'mkdir -p ~/recetaya-eft && docker node ls'
+          scp docker-stack.yml scripts/verificar-stack.sh "$host:~/recetaya-eft/"
+          export REGISTRY="ghcr.io/${GITHUB_REPOSITORY,,}" TAG="$GITHUB_SHA"
+          {
+            python -c 'import os,shlex; keys="REGISTRY TAG DB_ROOT_PASSWORD DB_USUARIO_PASSWORD DB_RECETA_PASSWORD QUEUE_URL AWS_REGION".split(); assert all(os.environ[k] for k in keys); print("\n".join("export "+k+"="+shlex.quote(os.environ[k]) for k in keys))'
+            printf 'echo %q | docker login ghcr.io -u %q --password-stdin\n' "$TOKEN" "$GITHUB_ACTOR"
+            echo 'trap "docker logout ghcr.io >/dev/null 2>&1 || true" EXIT'
+            echo 'cd ~/recetaya-eft && docker stack deploy --with-registry-auth -c docker-stack.yml recetaya-eft'
+            echo 'bash verificar-stack.sh'
+          } | ssh "$host" bash -se
+      - name: Revocar SSH temporal
+        if: always() && env.TEMP_SSH_RULE != ''
+        run: aws ec2 revoke-security-group-ingress --group-id "$EC2_SG_ID" --security-group-rule-ids "$TEMP_SSH_RULE"

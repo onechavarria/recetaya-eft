@@ -1,0 +1,33 @@
+digraph G {
+graph [rankdir=LR, bgcolor="white", pad=0.35, nodesep=0.5, ranksep=0.65, fontname="Arial", fontsize=21, label="RecetaYa EFT | Arquitectura AWS", labelloc=t];
+node [shape=box, style="rounded,filled", fontname="Arial", fontsize=12, color="#64748b", fillcolor="#f1f5f9", margin="0.18,0.14"];
+edge [fontname="Arial", fontsize=10, color="#475569"];
+github [label="GitHub Actions\nMaven · CI/CD"];
+ghcr [label="GHCR\nImágenes por commit"];
+client [label="Postman\nTúnel SSH"];
+github -> ghcr [label=" Publica"];
+subgraph cluster_swarm {
+label="AWS EC2 · Docker Swarm\nManager + Worker | Overlay · Routing mesh";
+style="rounded,filled"; color="#0284c7"; fillcolor="#f0f9ff"; fontname="Arial";
+users [label="msvc-usuario\nSpring Boot :8081", fillcolor="#dcfce7", color="#16a34a"];
+recipes [label="msvc-receta\nSpring Boot :8082", fillcolor="#dcfce7", color="#16a34a"];
+dbu [label="MySQL\nusuariodb", shape=cylinder, fillcolor="#fef3c7", color="#d97706"];
+dbr [label="MySQL\nrecetadb\nReceta 1:N DetalleReceta",shape=cylinder,fillcolor="#fef3c7",color="#d97706"];
+{rank=same;users;recipes}
+{rank=same;dbu;dbr}
+recipes -> users [label="REST: valida médico"];
+users -> dbu [label="JPA / JDBC"];
+recipes -> dbr [label="JPA / JDBC"];
+}
+ghcr -> recipes [label=" Pull",style=dashed];
+ghcr -> users [style=dashed];
+github -> recipes [label=" deploy SSH",style=dashed];
+client -> users [label="REST"];
+client -> recipes [label="REST"];
+sqs [label="Amazon SQS\nCola de eventos",fillcolor="#ffedd5",color="#ea580c"];
+lambda [label="AWS Lambda\nJava 21",fillcolor="#ffedd5",color="#ea580c"];
+s3 [label="Amazon S3\nrecetas/{id}.json",shape=cylinder,fillcolor="#ffedd5",color="#ea580c"];
+recipes -> sqs [label="SendMessage"];
+sqs -> lambda [label="Trigger"];
+lambda -> s3 [label="PutObject"];
+}

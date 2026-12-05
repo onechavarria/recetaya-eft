@@ -1,0 +1,10 @@
+.env
+*.pem
+*.key
+*.htpasswd
+**/target/
+__pycache__/
+
+.vscode/
+.env.*
+!.env.example
